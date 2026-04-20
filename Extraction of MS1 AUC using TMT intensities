@@ -1,0 +1,395 @@
+# Packages
+library(dplyr)
+library(readr)
+library(tidyr)
+library(tidyverse)
+
+# Download data
+datasets <- list(
+Rep1_1hr16hr = readr::read_tsv(file.path(r"(..\Processed)", "01_cleaned_R1_1hr16hr.tsv")),
+
+Rep2_1hr16hr = readr::read_tsv(file.path(r"(..\Processed)", "01_cleaned_R2_1hr16hr.tsv")),
+
+Rep3_1hr16hr = readr::read_tsv(file.path(r"(..\Processed)", "01_cleaned_R3_1hr16hr.tsv")),
+
+Rep1_4hr24hr = readr::read_tsv(file.path(r"(..\Processed)", "01_cleaned_R1_4hr24hr.tsv")),
+
+Rep2_4hr24hr = readr::read_tsv(file.path(r"(..\Processed)", "01_cleaned_R2_4hr24hr.tsv")),
+
+Rep3_4hr24hr = readr::read_tsv(file.path(r"(..\Processed)", "01_cleaned_R3_4hr24hr.tsv"))
+)
+
+# Sum duplicates and remove untagged peptides
+datasets_abb <- lapply(datasets, function(df) {
+  df1 <- df %>% dplyr::select(uniprot_annotated, concat, 32:47)
+  df2 <- df1 %>% mutate(concat = gsub("\\[.*?\\]", "", concat))
+  df3 <- df2 %>% group_by(uniprot_annotated, concat) %>%
+  summarise(across(everything(), ~ sum(.x, na.rm = TRUE))) %>%
+  ungroup()
+  return(df3)
+})
+
+# Sum intensities for each fraction to find overall intensity at each condition
+datasets_summed <- lapply(names(datasets_abb), function(df_name) {
+  df <- datasets_abb[[df_name]]  # Extract the data frame
+  rep <- str_extract(df_name, "(?<=Rep)[0-9]+(?=_)") #get Rep
+  
+  if (grepl("1hr16hr", df_name)) {
+    df1 <- df %>% mutate(
+    T1_sum = rowSums(dplyr::select(., contains(paste0("T", rep, "_1hr"))), na.rm = TRUE),
+    T16_sum = rowSums(dplyr::select(., contains(paste0("T", rep, "_16hr"))), na.rm = TRUE),
+    C1_sum = rowSums(dplyr::select(., contains(paste0("C", rep, "_1hr"))), na.rm = TRUE),
+    C16_sum = rowSums(dplyr::select(., contains(paste0("C", rep, "_16hr"))), na.rm = TRUE)    
+  ) %>%
+  dplyr::select(uniprot_annotated, concat, T1_sum, T16_sum, C1_sum, C16_sum)
+  }
+  else if (grepl("4hr24hr", df_name)) {
+    df1 <- df %>% mutate(
+    T4_sum = rowSums(dplyr::select(., contains(paste0("T", rep, "_4hr"))), na.rm = TRUE),
+    T24_sum = rowSums(dplyr::select(., contains(paste0("T", rep, "_24hr"))), na.rm = TRUE),
+    C4_sum = rowSums(dplyr::select(., contains(paste0("C", rep, "_4hr"))), na.rm = TRUE),
+    C24_sum = rowSums(dplyr::select(., contains(paste0("C", rep, "_24hr"))), na.rm = TRUE)    
+  ) %>%
+  dplyr::select(uniprot_annotated, concat, T4_sum, T24_sum, C4_sum, C24_sum)
+  }
+  return(df1)
+})
+
+# Convert back to a named list
+names(datasets_summed) <- names(datasets_abb)
+
+# Convert intensities to ratios
+
+datasets_ratios <- lapply(names(datasets_summed), function(df_name){
+  df <- datasets_summed[[df_name]]
+  df1 <- df %>% mutate(Sum = rowSums(across(3:6), na.rm =TRUE))
+  if (grepl("1hr16hr", df_name)) {
+  df2 <- df1 %>% mutate(across(3:(ncol(.)-1), ~ . / Sum)) %>%
+  dplyr::select(uniprot_annotated, concat, T1_sum, T16_sum, C1_sum, C16_sum) 
+  }
+  else if (grepl("4hr24hr", df_name)) {
+  df2 <- df1 %>% mutate(across(3:(ncol(.)-1), ~ . / Sum)) %>%
+  dplyr::select(uniprot_annotated, concat, T4_sum, T24_sum, C4_sum, C24_sum)
+  }
+  return(df2)
+})
+
+# Convert back to a named list
+names(datasets_ratios) <- names(datasets_summed)
+
+# Save Ratios
+# Iterate through each dataset in processed_datasets
+for (df_name in names(datasets_ratios)) {
+  
+  # Get the dataframe
+  df <- datasets_ratios[[df_name]]
+  
+  # Define the output file name
+  output_file <- file.path("../processed", paste0("08_Ratios_", df_name, ".tsv"))  # Added underscore for readability
+  
+  # Save the dataframe as a TSV file using write_tsv
+  write_tsv(df, file = output_file)  # Use "file" instead of "path"
+  
+  cat(paste("Saved", output_file, "\n"))
+}
+
+#download data
+# Read data
+datasets <- list(
+  R1_1hr16hr = read_tsv(file.path("../riana", "R1_1hr16hr_riana.txt")),
+  R2_1hr16hr = read_tsv(file.path("../riana", "R2_1hr16hr_riana.txt")),
+  R3_1hr16hr = read_tsv(file.path("../riana", "R3_1hr16hr_riana.txt")),
+  R1_4hr24hr = read_tsv(file.path("../riana", "R1_4hr24hr_riana.txt")),
+  R2_4hr24hr = read_tsv(file.path("../riana", "R2_4hr24hr_riana.txt")),
+  R3_4hr24hr = read_tsv(file.path("../riana", "R3_4hr24hr_riana.txt"))
+)
+
+processed_datasets <- lapply(datasets, function(df) {
+# Remove all empty rows
+df <- na.omit(df)
+
+#remove rows where peptide is not modified with tmt label
+tmt <- c("\\[304.21\\]", "\\[320.20\\]", "\\[608.41\\]",
+              "R\\[314.22\\]", "R\\[618.42\\]", "K\\[312.22\\]", "K\\[616.43\\]")
+df <- df %>%
+  dplyr::filter(grepl(paste(tmt, collapse = "|"), sequence))
+
+#count K and R
+df$num_proteins <- stringr::str_count(df$`protein id`, ",") + 1
+df$num_K <- stringr::str_count(df$concat, "K")
+df$num_R <- stringr::str_count(df$concat, "R")
+df$num_KR <- df$num_K + df$num_R
+
+# Get sequences identified at q < 0.05 at any block
+df$concat <- paste0(df$sequence, '_', df$charge)
+admitted_peptides <- df |> dplyr::filter(`percolator q-value` <= 0.01) |> dplyr::distinct(concat) |> unlist()
+df <- df |> dplyr::filter(concat %in% admitted_peptides)
+
+unipro_df <- df |> dplyr::distinct(`protein id`)
+unipro_df$num_uniprot <- stringr::str_count(unipro_df$`protein id`, ",") + 1
+
+# Helper to get the short Uniprot IDs (e.g., Q9UKY7) from the longer name (e.g, Q9UKY7-2|CDV3_HUMAN)
+get_accession <- function(entry){
+  return (gsub("sp\\|(.*)\\|.*$", "\\1", entry))
+}
+
+# Helper to split the protein entries by commas then get the Uniprot IDs
+get_all_accessions <- function(entry){
+  stringr::str_split(entry, ",") |> lapply(FUN = get_accession)
+}
+
+# Helper to get the number of unique entries after stripping the isoform ending (e.g., -2)
+get_number_unique_genes <- function(entry){
+  gsub("\\-[0-9]*$", "", entry) %>% unique() %>% length()
+}
+  
+# Firt, get the UniProt IDs (e.g., P12345) from the long accession string
+unipro_df$stripped <- get_all_accessions(unipro_df$`protein id`)
+num_unique_genes <- c()
+# How many genes are there in each row?
+for (i in 1:length(unipro_df$stripped)){num_unique_genes <- c(num_unique_genes, get_number_unique_genes(unipro_df$stripped[i][[1]]))}
+unipro_df$num_unique_genes <- num_unique_genes
+
+# Next, pull the first collapsed uniprot canonical ID
+all_first_canonicals <- c()
+for (i in 1:length(unipro_df$stripped)){
+  first_canonical <- NA
+  for (id in sort(unipro_df$stripped[i][[1]])){
+    if(!grepl("-[0-9]*$", id)){
+      first_canonical <- id
+      break
+      }
+  }
+  all_first_canonicals <- c(all_first_canonicals, first_canonical)
+}
+unipro_df$collapsed_uniprot <- all_first_canonicals
+# Next, if the peptide is associated uniquely with an isoform, we will use that as the collapsed uniprot ID
+for(i in 1:nrow(unipro_df)){
+  if(unipro_df$num_uniprot[i] == 1 & is.na(unipro_df$collapsed_uniprot[i])){
+    unipro_df$collapsed_uniprot[i] <- toString(unipro_df$stripped[i][[1]])
+  }
+}
+# Finally, we ask if in each row, one of the non-canonical entries has a unique peptide 
+
+# Here are the total list of noncanonical uniprots with unique peptides
+unique_noncanonical_list <- unipro_df |> dplyr::filter(num_uniprot == 1, grepl("-[0-9]*$", collapsed_uniprot)) |> dplyr::pull(collapsed_uniprot) |> unique()
+
+# For each row with more than 1 uniprot entries, check if anything is in the unique non-canonical list
+unipro_df$noncanonical_has_unique <- FALSE
+for(i in 1:nrow(unipro_df)){
+  if(unipro_df$num_uniprot[i] == 1) next
+  for (id in sort(unipro_df$stripped[i][[1]])){
+    if(grepl("-[0-9]*$", id)){
+       if(id %in% unique_noncanonical_list){
+      unipro_df$noncanonical_has_unique[i] <- TRUE
+      break
+       }
+    }
+  }
+}
+
+# Join back to df
+df <- df |> dplyr::left_join(dplyr::select(unipro_df, -stripped))
+
+# For every row, if there is a heavy label (R[10.01], R[314.22], R[618.42], K[8.01], K[312.22], K[616.43]), replace the first protein name with _H
+# To get all mods: stringr::str_extract_all(df$sequence, '\\[.+?\\]') %>% unlist() %>% unique()
+heavy_mods <- c("R\\[10.01\\]", "R\\[314.22\\]", "R\\[618.42\\]", "K\\[8.01\\]", "K\\[312.22\\]", "K\\[616.43\\]")
+df$is_heavy <- grepl(paste(heavy_mods, collapse="|"), df$concat)
+
+df <- df |> dplyr::mutate(uniprot_annotated = ifelse(is_heavy & !is.na(collapsed_uniprot),  paste0(collapsed_uniprot, "_H"), collapsed_uniprot)) 
+
+# Remove NA at collapsed_uniprot. Note we might still be able to rescue some unique isoform groupings from these proteins later
+df <- df |> dplyr::filter(!is.na(collapsed_uniprot))
+
+# Get the admissible proteins
+df <- df |> dplyr::filter(num_uniprot == 1 | (num_unique_genes == 1 & !noncanonical_has_unique))
+  return(df)
+})
+
+# filter 
+datasets_summed <- lapply(processed_datasets, function(df) {
+df1 <- df |> dplyr::filter(num_uniprot == 1 | (num_unique_genes == 1 & !noncanonical_has_unique), num_KR %in% c(1, 2), !is_heavy)
+df1 <- df1 |> dplyr::filter(m8 > 0 | num_K == 0) # If K is SILAC labeled, then it should have a positive m8 reading.
+df1 <- df1 |> dplyr::filter(m10 > 0 | num_R == 0) # If Ris SILAC labeled, then it should have a positive m10 reading.
+df1 <- df1 |> dplyr::arrange(`percolator q-value`) |> dplyr::distinct(file_idx, concat, .keep_all=T) # Keep unique
+
+# Sum concat m0/m8/m10 across fractions
+df2 <- df1 |> 
+  dplyr::group_by(concat) |> 
+  dplyr::summarize(uniprot_annotated = dplyr::first(uniprot_annotated),
+                   concat = dplyr::first(concat),
+                   sample = dplyr::first(sample),
+                   m0 = sum(m0),
+                   m8 = sum(m8),
+                   m10 = sum(m10),
+                   m16 = sum(m16),
+                   m18 = sum(m18),
+                   m20 = sum(m20),
+                   is_heavy = dplyr::first(is_heavy),
+                   num_proteins = dplyr::first(num_proteins),
+                   num_K = dplyr::first(num_K),
+                   num_R = dplyr::first(num_R),
+                   num_KR = dplyr::first(num_KR)) |>
+  dplyr::ungroup()
+
+return(df2)
+
+})
+
+# Add heavy intenty to one column
+datasets_summed <- lapply(datasets_summed, function(df) {
+# Calculate Heavy
+df$heavy <- NA
+for(i in 1:nrow(df)){
+  if(df$num_K[i] == 1 & df$num_R[i] == 0){
+    df$heavy[i] <- df$m8[i]
+  } else if (df$num_R[i] == 1 & df$num_K[i] == 0){
+    df$heavy[i] <- df$m10[i]
+  } else if (df$num_R[i] == 1 & df$num_K[i] == 1){
+    df$heavy[i] <-  (df$m8[i] +  df$m10[i] + df$m18[i])
+  } else if (df$num_R[i] == 2 & df$num_K[i] == 0){
+    df$heavy[i] <-  (df$m10[i] +  df$m20[i])
+  } else if(df$num_R[i] == 0 & df$num_K[i] == 2){
+    df$heavy[i] <-  (df$m8[i] +  df$m16[i])
+  }
+}
+    
+df <- df %>% dplyr::filter(!is.na(heavy), heavy > 0)
+
+return(df)
+})
+
+# Convert to light and heavy intensity
+datasets_converted <- lapply(datasets_summed, function(df){
+df1 <- df %>% mutate(light = m0) %>% dplyr::select(uniprot_annotated, concat, light, heavy)
+
+df2 <- df1 %>%
+  # Create a data frame for the 'light' proteins
+  dplyr::select(uniprot_annotated, concat, light) %>%
+  dplyr::rename(intensity = light) %>%
+  
+  # Bind rows with the 'heavy' proteins appended with _H
+  bind_rows(df1 %>%
+              dplyr::select(uniprot_annotated, concat, heavy) %>%
+              dplyr::rename(intensity = heavy) %>%
+              mutate(uniprot_annotated = paste0(uniprot_annotated, "_H"))
+  )
+return(df2)
+})
+
+# Sum duplicates and remove rows where concat isnt tmt labled
+datasets_abb <- lapply(datasets_converted, function(df) {
+  
+  df1 <- df %>% mutate(concat = gsub("\\[.*?\\]", "", concat))
+  df2 <- df1 %>% group_by(uniprot_annotated, concat) %>%
+  summarise(across(everything(), ~ sum(.x, na.rm = TRUE))) %>%
+  ungroup()
+  return(df2)
+})
+
+# Save processed RIANA data
+# Iterate through each dataset in processed_datasets
+for (df_name in names(datasets_abb)) {
+  
+  # Get the dataframe
+  df <- datasets_abb[[df_name]]
+  
+  # Define the output file name
+  output_file <- file.path("../processed", paste0("09_RIANA_", df_name, ".tsv"))  # Added underscore for readability
+  
+  # Save the dataframe as a TSV file using write_tsv
+  write_tsv(df, file = output_file)  # Use "file" instead of "path"
+  
+  cat(paste("Saved", output_file, "\n"))
+}
+
+#download data
+datasets_riana <- list(
+Rep1_1hr16hr = readr::read_tsv(file.path("../processed", "09_RIANA_R1_1hr16hr.tsv")),
+Rep2_1hr16hr = readr::read_tsv(file.path("../processed", "09_RIANA_R2_1hr16hr.tsv")),
+Rep3_1hr16hr = readr::read_tsv(file.path("../processed", "09_RIANA_R3_1hr16hr.tsv")),
+Rep1_4hr24hr = readr::read_tsv(file.path("../processed", "09_RIANA_R1_4hr24hr.tsv")),
+Rep2_4hr24hr = readr::read_tsv(file.path("../processed", "09_RIANA_R2_4hr24hr.tsv")),
+Rep3_4hr24hr = readr::read_tsv(file.path("../processed", "09_RIANA_R3_4hr24hr.tsv"))
+)
+
+datasets_ratios <- list(
+Rep1_1hr16hr = readr::read_tsv(file.path("../processed", "08_Ratios_Rep1_1hr16hr.tsv")),
+Rep2_1hr16hr = readr::read_tsv(file.path("../processed", "08_Ratios_Rep2_1hr16hr.tsv")),
+Rep3_1hr16hr = readr::read_tsv(file.path("../processed", "08_Ratios_Rep3_1hr16hr.tsv")),
+Rep1_4hr24hr = readr::read_tsv(file.path("../processed", "08_Ratios_Rep1_4hr24hr.tsv")),
+Rep2_4hr24hr = readr::read_tsv(file.path("../processed", "08_Ratios_Rep2_4hr24hr.tsv")),
+Rep3_4hr24hr = readr::read_tsv(file.path("../processed", "08_Ratios_Rep3_4hr24hr.tsv"))
+)
+
+#Make new data frame with the contribution of each condition to the SILAC intensity
+datasets_riana1 <- lapply(datasets_riana, function(df) {
+  # Change column name for protein names to match ratios
+  colnames(df) <- c("uniprot_annotated", "concat", "intensity")
+  return(df)
+})
+
+# Ensure both lists have the same names
+combined_datasets <- Map(function(df1, df2) {
+  combined_df <- dplyr::full_join(df1, df2, by = c("uniprot_annotated", "concat")) 
+  na.omit(combined_df)
+}, datasets_ratios, datasets_riana1)
+
+# Assign names to the new list
+names(combined_datasets) <- names(datasets_ratios)
+
+#multiply each condition ratio by intensity to get contribution to signal
+datasets_intensities <- lapply(names(combined_datasets), function(df_name){
+  df <- combined_datasets[[df_name]]
+  df1 <- df %>% mutate(across(3:(ncol(.)-1), ~ . * intensity))
+  
+  if (grepl("1hr16hr", df_name)){
+    df2 <- df1 %>% dplyr::select(uniprot_annotated, concat, T1_sum, T16_sum, C1_sum, C16_sum)
+    colnames(df2) <- c("uniprot_annotated", "concat", "T1", "T16", "C1", "C16")
+  }
+  else if (grepl("4hr24hr", df_name)){
+    df2 <- df1 %>% dplyr::select(uniprot_annotated, concat, T4_sum, T24_sum, C4_sum, C24_sum)
+    colnames(df2) <- c("uniprot_annotated", "concat", "T4", "T24", "C4", "C24")
+  }
+  return(df2)
+})
+
+# Assign names to the new list
+names(datasets_intensities) <- names(combined_datasets)
+
+#Combine by replicate
+# Create a list to store the combined datasets
+combined_reps <- list()
+
+# Loop through Rep1, Rep2, Rep3, etc.
+for (rep in c("Rep1", "Rep2", "Rep3")) {
+  
+  # Filter the datasets that contain the current rep (e.g., "Rep1", "Rep2", "Rep3")
+  datasets_rep <- datasets_intensities[grepl(rep, names(datasets_intensities))]
+  
+  # Combine the data frames with the current rep in their names
+  combined_rep <- Reduce(function(x, y) {
+    dplyr::full_join(x, y, by = c("uniprot_annotated", "concat"))
+  }, datasets_rep)
+  combined_rep <- na.omit(combined_rep)
+  # Store the combined data in the list, with the rep name as the key
+  combined_reps[[rep]] <- combined_rep
+}
+
+Save MS1 intensities
+# Iterate through each dataset in processed_datasets
+for (df_name in names(combined_reps)) {
+  
+  # Get the dataframe
+  df <- combined_reps[[df_name]]
+  
+  # Define the output file name
+  output_file <- file.path("../processed", paste0("10_Intensities_", df_name, ".tsv"))
+  
+  # Save the dataframe as a TSV file using write_tsv
+  write_tsv(df, file = output_file)  # Use "file" instead of "path"
+  
+  cat(paste("Saved", output_file, "\n"))
+}
+
+
